@@ -254,8 +254,6 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	char *path = scratch->buf[0];
 	long fe = fetch_guest_path(scratch, 0, gpath);
 	if (fe) return fe;
-	long gamepad = tawcroot_gamepad_open(dirfd, path, flags);
-	if (gamepad != TAWC_ENOSYS) return gamepad;
 	long nsfd = tawcroot_namespace_open(path, flags);
 	if (nsfd != TAWC_ENOSYS) return nsfd;
 
@@ -364,6 +362,8 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * this works on every kernel we target (AT_EMPTY_PATH on openat
 	 * only landed in 6.6, kernel 5.4 device doesn't have it). */
 	const char *p = t.is_root ? "." : t.path;
+	long gamepad = tawcroot_gamepad_open(t.fd, p, flags);
+	if (gamepad != TAWC_ENOSYS) return gamepad;
 
 	/* O_TMPFILE (plan stage 4). With O_EXCL ("will never be linked"):
 	 * pure passthrough — anonymous file creation is allowed (only
@@ -647,7 +647,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 	long rv = TAWC_RAW(TAWC_SYS_fstatat, t.fd, (long)resolved,
 			   (long)&local, rv_flags, 0, 0);
 	if (rv == 0) {
-		int pad = tawcroot_gamepad_path_slot(dirfd, scratch->buf[0]);
+		int pad = tawcroot_gamepad_path_slot(t.fd, resolved);
 		if (pad >= 0) tawcroot_gamepad_stat(&local, pad);
 		if (pmode == TAWCROOT_PATH_NOFOLLOW)
 			(void)stat_fixup_emulated(t.fd, t.path, &local);
@@ -1804,7 +1804,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 	long rv = TAWC_RAW(TAWC_SYS_statx, t.fd, (long)resolved,
 			   rv_flags, mask, (long)&local, 0);
 	if (rv == 0) {
-		int pad = tawcroot_gamepad_path_slot(dirfd, scratch->buf[0]);
+		int pad = tawcroot_gamepad_path_slot(t.fd, resolved);
 		if (pad >= 0) {
 			local.stx_mode = S_IFCHR | 0600;
 			local.stx_rdev_major = 13;

@@ -67,27 +67,23 @@ static long snapshot(int slot, struct snapshot *out)
 
 int tawcroot_gamepad_path_slot(int dirfd, const char *path)
 {
-    const char *name = path;
-    if (tawc_starts_with(path, "/dev/input/")) name += 11;
-    else if (path[0] == '/' || dirfd == AT_FDCWD) return -1;
-    if (!tawc_starts_with(name, "event") || name[5] < '0' || name[5] > '3' || name[6]) return -1;
-    int enabled = 0;
+    if (!tawc_starts_with(path, "event") || path[5] < '0' ||
+        path[5] > '3' || path[6]) return -1;
     for (size_t i = 0; i < tawcroot_n_binds; i++) {
         const struct tawcroot_bind *bind = &tawcroot_binds[i];
-        if (bind->active && tawc_streq(bind->dst, "dev/input") && bind->src_len >= 14
-                && tawc_streq(bind->src + bind->src_len - 14, "/runtime/input")) { enabled = 1; break; }
+        if (!bind->active || !tawc_streq(bind->dst, "dev/input") ||
+            bind->src_len < 14 || !tawc_streq(bind->src + bind->src_len - 14, "/runtime/input"))
+            continue;
+        if (dirfd != bind->src_fd) {
+            struct stat directory, anchor;
+            if (TAWC_RAW(TAWC_SYS_fstatat, dirfd, (long)".", (long)&directory, 0, 0, 0) ||
+                TAWC_RAW(TAWC_SYS_fstat, bind->src_fd, (long)&anchor, 0, 0, 0, 0) ||
+                directory.st_dev != anchor.st_dev || directory.st_ino != anchor.st_ino)
+                continue;
+        }
+        return path[5] - '0';
     }
-    if (!enabled) return -1;
-    if (name == path) {
-        char link[64], target[256]; size_t n = 0;
-        tawc_str_append(link, sizeof(link), &n, "/proc/self/fd/");
-        tawc_str_append_dec(link, sizeof(link), &n, dirfd);
-        long length = TAWC_RAW(TAWC_SYS_readlinkat, AT_FDCWD, (long)link, (long)target, sizeof(target) - 1, 0, 0);
-        if (length < 14) return -1;
-        target[length] = 0;
-        if (!tawc_streq(target + length - 14, "/runtime/input")) return -1;
-    }
-    return name[5] - '0';
+    return -1;
 }
 
 int tawcroot_gamepad_fd_slot(int fd)
