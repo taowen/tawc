@@ -152,7 +152,7 @@ static void close_range_act(unsigned int fd, unsigned int flags)
 		(void)TAWC_RAW(TAWC_SYS_close, (long)fd, 0, 0, 0, 0, 0);
 }
 
-/* Last-resort walk when /proc/self/fd can't be opened (EMFILE/ENFILE,
+/* Last-resort walk when /proc/thread-self/fd can't be opened (EMFILE/ENFILE,
  * no /proc mounted): try every number up to the soft RLIMIT_NOFILE.
  * Slow, but bounded and correct, and only reachable when the process
  * is already out of descriptors. */
@@ -174,7 +174,7 @@ static long close_range_linear(unsigned int first, unsigned int last,
 	return 0;
 }
 
-/* One pass over an already-rewound /proc/self/fd. Returns the number of
+/* One pass over an already-rewound /proc/thread-self/fd. Returns the number of
  * fds acted on, or -errno if getdents64 itself failed. */
 static long close_range_pass(int dirfd, unsigned int first,
 			     unsigned int last, unsigned int flags)
@@ -223,7 +223,7 @@ static long close_range_pass(int dirfd, unsigned int first,
  * error: Invalid crypto engine" (wmww/tawc#14). seccomp runs before
  * the kernel's ENOSYS check, so a newer kernel doesn't help either.
  *
- * So: walk /proc/self/fd with syscalls every Android policy allows
+ * So: walk /proc/thread-self/fd with syscalls every Android policy allows
  * (openat, getdents64, close, fcntl, lseek), skipping our reserved
  * slots. Cost scales with open fds rather than with RLIMIT_NOFILE,
  * and the general rule this is an instance of — a handler must never
@@ -258,8 +258,18 @@ static long handle_close_range(const tawcroot_syscall_args *args,
 		if (rv < 0) return rv;
 	}
 
+	/* A single descriptor needs neither a procfs scan nor a spare fd.
+	 * Keep this after unshare: even an empty range can detach the table. */
+	if (first == last) {
+		if (first <= 0x7fffffffU && !tawcroot_fd_is_reserved((int)first))
+			close_range_act(first, flags);
+		return 0;
+	}
+
+	/* After CLONE_FILES is unshared, /proc/self/fd lists the thread group
+	 * leader's table, which can differ from the caller's. */
 	long dirfd = TAWC_RAW(TAWC_SYS_openat, AT_FDCWD,
-			      (long)"/proc/self/fd",
+			      (long)"/proc/thread-self/fd",
 			      O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
 	/* A full low-fd table must not hide descriptors above a subsequently
 	 * lowered soft limit. Close eligible low descriptors first, then scan
@@ -267,7 +277,7 @@ static long handle_close_range(const tawcroot_syscall_args *args,
 	if (dirfd == TAWC_EMFILE && !(flags & TAWC_CLOSE_RANGE_CLOEXEC)) {
 		(void)close_range_linear(first, last, flags);
 		dirfd = TAWC_RAW(TAWC_SYS_openat, AT_FDCWD,
-			(long)"/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+			(long)"/proc/thread-self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
 	}
 	if (dirfd < 0) return close_range_linear(first, last, flags);
 
