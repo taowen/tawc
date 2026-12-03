@@ -136,15 +136,14 @@ long tawcroot_gamepad_ioctl(int fd, unsigned int command, long argument)
     if (nr == 0x18 || (nr >= 0x40 && nr < 0x80)) {
         rv = snapshot(slot, &state);
         if (rv < 0) return rv;
-    } else {
-        // Capabilities are constant. The event socket reports disconnect even
-        // when unread input is queued, without a second broker connection.
-        struct pollfd reader = { .fd = fd, .events = POLLRDHUP };
-        const long timeout[2] = {0, 0};
-        rv = TAWC_RAW(__NR_ppoll, (long)&reader, 1, (long)timeout, 0, 0, 0);
-        if (rv < 0) return rv;
-        if (reader.revents & (POLLHUP | POLLRDHUP | POLLERR)) return -19;
     }
+    // A slot can be reused after disconnect. Check the original event stream
+    // after the snapshot so an old reader never returns the new pad's state.
+    struct pollfd reader = { .fd = fd, .events = POLLRDHUP };
+    const long timeout[2] = {0, 0};
+    rv = TAWC_RAW(__NR_ppoll, (long)&reader, 1, (long)timeout, 0, 0, 0);
+    if (rv < 0) return rv;
+    if (reader.revents & (POLLHUP | POLLRDHUP | POLLERR)) return -19;
     unsigned char data[256] = {0};
     unsigned int count = 0;
     if (command == EVIOCGVERSION) { int version = 0x10001; memcpy(data, &version, 4); count = 4; }
