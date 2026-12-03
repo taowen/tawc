@@ -125,7 +125,8 @@ long tawcroot_path_resolve_symlinks_tok(char *suf, size_t cap,
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 
 	size_t resume = 0;
-	for (int hops = 0; hops < TAWC_SYMLOOP_MAX; hops++) {
+	int hops = 0;
+	for (;;) {
 		size_t suf_len = rstrlen(suf);
 		if (suf_len == 0) return 0;        /* root, nothing to resolve */
 
@@ -229,6 +230,7 @@ long tawcroot_path_resolve_symlinks_tok(char *suf, size_t cap,
 					    (size_t)sn <
 					    TAWCROOT_PATH_SCRATCH_SIZE) {
 						char *tmp = scratch->buf[1];
+						if (hops++ == TAWC_SYMLOOP_MAX) return TAWC_ELOOP;
 						long sr = splice_target(
 							suf, suf_len,
 							comp_start, comp_end,
@@ -269,6 +271,7 @@ long tawcroot_path_resolve_symlinks_tok(char *suf, size_t cap,
 				if (k == n) resume = comp_start;
 			}
 			char *tmp = scratch->buf[1];
+			if (hops++ == TAWC_SYMLOOP_MAX) return TAWC_ELOOP;
 			long sr = splice_target(suf, suf_len,
 						comp_start, comp_end,
 						target, (size_t)n,
@@ -286,5 +289,4 @@ long tawcroot_path_resolve_symlinks_tok(char *suf, size_t cap,
 		if (!walked_symlink) return 0;
 	}
 
-	return TAWC_ELOOP;
 }
