@@ -6,7 +6,7 @@
  * each non-leaf component (or all components in FOLLOW mode), ask the
  * oracle "is this prefix a symlink?" via readlink. If yes, splice the
  * target into the path, re-fold to collapse any `..`/`.` from the
- * target, and restart the walk from the beginning. If no, continue.
+ * target, and continue walking the expanded path. If no, continue.
  *
  * Restarting after each splice is O(N²) in the path-length sense but
  * N is tiny (PATH_MAX = 4096 with usually <10 components), and the
@@ -124,11 +124,13 @@ long tawcroot_path_resolve_symlinks_tok(char *suf, size_t cap,
 	if (!oracle || !oracle->readlink) return TAWC_EINVAL;
 	TAWCROOT_PATH_SCRATCH_AUTO(scratch);
 
+	size_t resume = 0;
 	for (int hops = 0; hops < TAWC_SYMLOOP_MAX; hops++) {
 		size_t suf_len = rstrlen(suf);
 		if (suf_len == 0) return 0;        /* root, nothing to resolve */
 
-		size_t i = 0;
+		size_t i = resume;
+		resume = 0;
 		int    walked_symlink = 0;
 
 		while (i < suf_len) {
@@ -258,6 +260,14 @@ long tawcroot_path_resolve_symlinks_tok(char *suf, size_t cap,
 				}
 			}
 
+			/* A sibling name changes only this component. The parent
+			 * has already been walked in this resolution. Never reuse
+			 * it across syscalls or for targets that can change parent. */
+			if (!tawc_streq(target, ".") && !tawc_streq(target, "..")) {
+				long k = 0;
+				while (k < n && target[k] != '/') ++k;
+				if (k == n) resume = comp_start;
+			}
 			char *tmp = scratch->buf[1];
 			long sr = splice_target(suf, suf_len,
 						comp_start, comp_end,
