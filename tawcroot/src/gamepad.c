@@ -7,6 +7,7 @@
 #include "errno_neg.h"
 #include "io.h"
 #include "path.h"
+#include "path_scratch.h"
 #include "raw_sys.h"
 #include "sysnr.h"
 #include "tawc_string.h"
@@ -65,14 +66,19 @@ static long snapshot(int slot, struct snapshot *out)
     return out->connected ? 0 : -19;
 }
 
+static int is_input_mount(const struct tawcroot_bind *bind)
+{
+    return bind->active && tawc_streq(bind->dst, "dev/input") &&
+        bind->src_len >= 14 && tawc_streq(bind->src + bind->src_len - 14, "/runtime/input");
+}
+
 int tawcroot_gamepad_path_slot(int dirfd, const char *path)
 {
     if (!tawc_starts_with(path, "event") || path[5] < '0' ||
         path[5] > '3' || path[6]) return -1;
     for (size_t i = 0; i < tawcroot_n_binds; i++) {
         const struct tawcroot_bind *bind = &tawcroot_binds[i];
-        if (!bind->active || !tawc_streq(bind->dst, "dev/input") ||
-            bind->src_len < 14 || !tawc_streq(bind->src + bind->src_len - 14, "/runtime/input"))
+        if (!is_input_mount(bind))
             continue;
         if (dirfd != bind->src_fd) {
             struct stat directory, anchor;
@@ -86,7 +92,7 @@ int tawcroot_gamepad_path_slot(int dirfd, const char *path)
     return -1;
 }
 
-int tawcroot_gamepad_fd_slot(int fd)
+static int tawcroot_gamepad_fd_slot(int fd)
 {
     struct address addr = {0}; unsigned int length = sizeof(addr);
     long rv = TAWC_RAW(TAWC_SYS_getsockname, fd, (long)&addr, (long)&length, 0, 0, 0);
@@ -95,10 +101,40 @@ int tawcroot_gamepad_fd_slot(int fd)
     return slot >= 0 && slot < 4 && addr.path[14] == '-' ? slot : -1;
 }
 
+int tawcroot_gamepad_stat_slot(int fd, unsigned mode, unsigned long long size, unsigned long nlink)
+{
+    if (S_ISSOCK(mode)) return tawcroot_gamepad_fd_slot(fd);
+    if (!S_ISREG(mode) || size) return -1;
+    long flags = tawc_fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || !(flags & O_PATH)) return -1;
+
+    // An O_PATH reader holds only the empty marker inode. procfs retains
+    // its name even after unplug, when the directory entry has disappeared.
+    TAWCROOT_PATH_SCRATCH_AUTO(scratch);
+    if (!scratch) return -1;
+    char *file = scratch->buf[0], *directory = scratch->buf[1];
+    long length = tawcroot_proc_fd_to_host_path(fd, file, TAWCROOT_PATH_SCRATCH_SIZE);
+    if (length < 0) return -1;
+    for (size_t i = 0; i < tawcroot_n_binds; ++i) {
+        const struct tawcroot_bind *bind = &tawcroot_binds[i];
+        if (!is_input_mount(bind)) continue;
+        long n = tawcroot_proc_fd_to_host_path(bind->src_fd, directory, TAWCROOT_PATH_SCRATCH_SIZE);
+        if (n < 0 || length < n + 7 || !tawc_starts_with(file, directory)) continue;
+        const char *leaf = file + n;
+        if (tawc_starts_with(leaf, "/event") && leaf[6] >= '0' && leaf[6] <= '3' &&
+            (!leaf[7] || (!nlink && tawc_streq(leaf + 7, " (deleted)"))))
+            return leaf[6] - '0';
+    }
+    return -1;
+}
+
 long tawcroot_gamepad_open(int dirfd, const char *path, int flags)
 {
     int slot = tawcroot_gamepad_path_slot(dirfd, path);
     if (slot < 0) return TAWC_ENOSYS;
+    if (flags & O_PATH) return TAWC_ENOSYS; // Kernel opens the marker itself.
+    if (flags & O_DIRECTORY) return TAWC_ENOSYS;
+    if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) return TAWC_EEXIST;
     // Only virtual nodes in the explicit input overlay have a running broker.
     struct snapshot state;
     long rv = snapshot(slot, &state);

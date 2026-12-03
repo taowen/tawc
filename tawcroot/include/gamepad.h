@@ -4,5 +4,5 @@
 long tawcroot_gamepad_open(int dirfd, const char *path, int flags);
 long tawcroot_gamepad_ioctl(int fd, unsigned int command, long argument);
 int tawcroot_gamepad_path_slot(int dirfd, const char *path);
-int tawcroot_gamepad_fd_slot(int fd);
+int tawcroot_gamepad_stat_slot(int fd, unsigned mode, unsigned long long size, unsigned long nlink);
 void tawcroot_gamepad_stat(struct stat *st, int slot);

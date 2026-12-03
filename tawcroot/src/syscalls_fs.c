@@ -580,7 +580,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 			long rv = TAWC_RAW(TAWC_SYS_fstatat, dirfd, (long)"",
 					   (long)&local, flags, 0, 0);
 			if (rv == 0) {
-				int pad = S_ISSOCK(local.st_mode) ? tawcroot_gamepad_fd_slot(dirfd) : -1;
+				int pad = tawcroot_gamepad_stat_slot(dirfd, local.st_mode, local.st_size, local.st_nlink);
 				if (pad >= 0) tawcroot_gamepad_stat(&local, pad);
 				unsigned long c = fd_object_nlink(
 					dirfd, local.st_mode, local.st_nlink,
@@ -1728,8 +1728,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 			long rv = TAWC_RAW(TAWC_SYS_statx, dirfd, (long)"", flags,
 					   mask, (long)&local, 0);
 			if (rv == 0) {
-				int pad = (!(local.stx_mask & STATX_TYPE) || S_ISSOCK(local.stx_mode))
-					? tawcroot_gamepad_fd_slot(dirfd) : -1;
+				int pad = tawcroot_gamepad_stat_slot(dirfd, local.stx_mode, local.stx_size, local.stx_nlink);
 				if (pad >= 0) {
 					local.stx_mode = S_IFCHR | 0600;
 					local.stx_rdev_major = 13;
@@ -1869,7 +1868,7 @@ static long handle_fstat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	struct stat local;
 	long rv = TAWC_RAW(TAWC_SYS_fstat, fd, (long)&local, 0, 0, 0, 0);
 	if (rv == 0) {
-		int pad = S_ISSOCK(local.st_mode) ? tawcroot_gamepad_fd_slot(fd) : -1;
+		int pad = tawcroot_gamepad_stat_slot(fd, local.st_mode, local.st_size, local.st_nlink);
 		if (pad >= 0) tawcroot_gamepad_stat(&local, pad);
 		unsigned long c = fd_object_nlink(fd, local.st_mode,
 						  local.st_nlink,
