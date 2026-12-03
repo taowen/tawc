@@ -374,6 +374,19 @@ static long handle_fcntl(const tawcroot_syscall_args *args, ucontext_t *uc)
 	return TAWC_RAW(TAWC_SYS_fcntl, fd, op, a3, 0, 0, 0);
 }
 
+static unsigned char directory_link_type(int fd, const char *name, uint64_t *ino)
+{
+	char token[TAWCROOT_LINK_TOKEN_MAX];
+	long hit = tawcroot_link_leaf_token(fd, name, token, sizeof token);
+	if (hit == 0) return 10; /* DT_LNK */
+	struct stat st;
+	if (hit < 0 || TAWC_RAW(TAWC_SYS_fstatat, tawcroot_store_link_fd,
+				(long)token, (long)&st, AT_SYMLINK_NOFOLLOW, 0, 0) < 0)
+		return 0; /* DT_UNKNOWN: allow lstat to resolve a raced entry. */
+	*ino = st.st_ino;
+	return (unsigned char)((st.st_mode & S_IFMT) >> 12);
+}
+
 /* glibc's __closefrom_fallback opens /proc/self/fd, getdents64-iterates,
  * and close()s every fd >= start_fd. Each pass that closed at least one
  * fd triggers an lseek(0)+retry to handle "closes mid-iteration may
@@ -394,7 +407,6 @@ static long handle_fcntl(const tawcroot_syscall_args *args, ucontext_t *uc)
  * The check is one readlinkat per getdents64 call. Caching across calls
  * adds complexity for negligible gain — non-procfs callers eat one
  * tiny extra syscall and move on. */
-
 static long handle_getdents64(const tawcroot_syscall_args *args,
 			      ucontext_t *uc)
 {
@@ -420,13 +432,7 @@ static long handle_getdents64(const tawcroot_syscall_args *args,
 	                          proc_link, TAWCROOT_PATH_SCRATCH_SIZE);
 	if (ln <= 0 || ln >= (long)TAWCROOT_PATH_SCRATCH_SIZE) return n;
 
-	/* Hardlink emulation: emulated names must not advertise DT_LNK
-	 * (type-trusting walkers would never stat into the fixed-up stat
-	 * handlers — the file would silently vanish from find/rg results).
-	 * Rewrite DT_LNK → DT_UNKNOWN for rootfs-view dirs — in-buffer
-	 * byte flip, zero extra syscalls beyond the probe that already
-	 * ran. Only when a store is open; without one the flip would cost
-	 * lstats for nothing. */
+	/* Only directories in the guest view can contain emulated links. */
 	if (tawcroot_store_link_fd >= 0 &&
 	    tawcroot_rootfs_host_path_len > 0 &&
 	    (size_t)ln >= tawcroot_rootfs_host_path_len &&
@@ -434,7 +440,7 @@ static long handle_getdents64(const tawcroot_syscall_args *args,
 	           tawcroot_rootfs_host_path_len) == 0 &&
 	    ((size_t)ln == tawcroot_rootfs_host_path_len ||
 	     proc_link[tawcroot_rootfs_host_path_len] == '/'))
-		return tawcroot_dirent_filter_delink_types(buf, n);
+		return tawcroot_dirent_fix_links(buf, n, fd, directory_link_type);
 
 	if (!tawcroot_dirent_filter_is_proc_fd_link(proc_link, ln)) {
 		/* Bind dirs need the same rewrite — the NOFOLLOW stat
@@ -453,8 +459,8 @@ static long handle_getdents64(const tawcroot_syscall_args *args,
 			    tawcroot_host_path_to_guest_abs(
 				    proc_link, (size_t)ln, gv,
 				    TAWCROOT_PATH_SCRATCH_SIZE) > 0)
-				return tawcroot_dirent_filter_delink_types(
-					buf, n);
+				return tawcroot_dirent_fix_links(
+					buf, n, fd, directory_link_type);
 		}
 		return n;
 	}

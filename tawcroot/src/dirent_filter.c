@@ -13,7 +13,6 @@
 #define DIRENT64_TYPE_OFF    18
 #define DIRENT64_NAME_OFF    19
 
-#define TAWC_DT_UNKNOWN 0
 #define TAWC_DT_LNK     10
 
 int tawcroot_dirent_filter_is_proc_fd_link(const char *link, long n)
@@ -114,21 +113,29 @@ malformed:
 	return out == in ? n : out;
 }
 
-long tawcroot_dirent_filter_delink_types(void *buf, long n)
+long tawcroot_dirent_fix_links(void *buf, long n, int fd,
+		unsigned char (*resolve)(int, const char *, uint64_t *))
 {
 	if (!buf || n <= 0) return n;
 	unsigned char *p = (unsigned char *)buf;
 	long in = 0;
-	while (in < n) {
+	while (n - in >= DIRENT64_NAME_OFF + 1) {
 		unsigned short reclen;
 		__builtin_memcpy(&reclen, p + in + DIRENT64_RECLEN_OFF, 2);
-		/* Guest memory: bail on a malformed record. Flips already
-		 * made stay (they're valid records); the tail is left
-		 * exactly as the kernel wrote it. */
+		/* Leave the remaining guest buffer untouched on a malformed record. */
 		if (reclen < DIRENT64_NAME_OFF + 1 || in + (long)reclen > n)
 			break;
-		if (p[in + DIRENT64_TYPE_OFF] == TAWC_DT_LNK)
-			p[in + DIRENT64_TYPE_OFF] = TAWC_DT_UNKNOWN;
+		if (p[in + DIRENT64_TYPE_OFF] == TAWC_DT_LNK) {
+			const char *name = (const char *)(p + in + DIRENT64_NAME_OFF);
+			size_t limit = reclen - DIRENT64_NAME_OFF;
+			size_t len = 0;
+			while (len < limit && name[len]) len++;
+			if (len == limit) break;
+			uint64_t ino;
+			__builtin_memcpy(&ino, p + in, sizeof ino);
+			p[in + DIRENT64_TYPE_OFF] = resolve(fd, name, &ino);
+			__builtin_memcpy(p + in, &ino, sizeof ino);
+		}
 		in += reclen;
 	}
 	return n;

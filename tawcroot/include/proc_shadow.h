@@ -143,6 +143,8 @@ int tawcroot_could_be_proc_relative(const char *p);
  * guest path into `out`, for re-classifying fd-relative /proc accesses
  * (e.g. openat(proc_dir_fd, "self/maps", ...)). Returns the composed
  * length or -errno. `dirfd` must be a real fd (not AT_FDCWD); the
- * guest path must be relative. */
+ * guest path must be relative. A successful dirfd lookup sets *base_len
+ * even when the directory is outside /proc; translation may reuse that
+ * prefix of out for this syscall. Initialize *base_len to zero. */
 long tawcroot_compose_fd_relative(int dirfd, const char *gpath_str,
-				  char *out, size_t cap);
+				  char *out, size_t cap, size_t *base_len);

@@ -90,7 +90,7 @@ static int classify_shm(const char *local_path, const char **name_out)
  * so the open and metadata surfaces cannot drift on the fd-relative
  * form the way they once drifted on the absolute one. */
 static int proc_shadow_classify_at(struct tawcroot_path_scratch *scratch,
-				   int dirfd, const char *path)
+				   int dirfd, const char *path, size_t *base_len)
 {
 	int kind = tawcroot_proc_shadow_classify(path);
 	if (kind != TAWCROOT_PROC_SHADOW_NONE) return kind;
@@ -99,7 +99,7 @@ static int proc_shadow_classify_at(struct tawcroot_path_scratch *scratch,
 		return TAWCROOT_PROC_SHADOW_NONE;
 	char *composed = scratch->buf[2];
 	if (tawcroot_compose_fd_relative(dirfd, path, composed,
-					 TAWCROOT_PATH_SCRATCH_SIZE) <= 0)
+					 TAWCROOT_PATH_SCRATCH_SIZE, base_len) <= 0)
 		return TAWCROOT_PROC_SHADOW_NONE;
 	return tawcroot_proc_shadow_classify(composed);
 }
@@ -149,6 +149,10 @@ static long translate_at(struct tawcroot_path_scratch *scratch, int slot,
 			 int dirfd, const char *guest_path,
 			 tawcroot_path_mode mode, tawcroot_path_intent intent,
 			 struct fs_path *out);
+static long translate_local_from(struct tawcroot_path_scratch *scratch, int slot,
+			    int dirfd, size_t base_len, tawcroot_path_mode mode,
+			    tawcroot_path_intent intent,
+			    struct fs_path *out);
 static long translate_local(struct tawcroot_path_scratch *scratch, int slot,
 			    int dirfd, tawcroot_path_mode mode,
 			    tawcroot_path_intent intent,
@@ -244,6 +248,7 @@ static long open_emulated_leaf(int dirfd, const char *path, int flags,
 
 static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
+	size_t base_len = 0;
 	(void)uc;
 	int dirfd = (int)args->a;
 	const char *gpath = (const char *)(uintptr_t)args->b;
@@ -304,7 +309,7 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	if ((flags & O_ACCMODE) == O_RDONLY &&
 	    (flags & O_DIRECTORY) == 0 &&
 	    (flags & O_PATH) == 0) {
-		int kind = proc_shadow_classify_at(scratch, dirfd, path);
+		int kind = proc_shadow_classify_at(scratch, dirfd, path, &base_len);
 		if (kind != TAWCROOT_PROC_SHADOW_NONE) {
 			long shadow = tawcroot_proc_shadow_open(kind);
 			/* The shadow memfds are created MFD_CLOEXEC.
@@ -332,7 +337,7 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 		self_fd = tawcroot_proc_self_fd_num(path);
 
 	struct fs_path t;
-	long e = translate_local(scratch, 0, dirfd, openat_mode(flags),
+	long e = translate_local_from(scratch, 0, dirfd, base_len, openat_mode(flags),
 				 tawcroot_openat_intent(flags), &t);
 
 	/* O_CREAT-on-existing-file fidelity: POSIX/Linux allow
@@ -351,7 +356,7 @@ static long handle_openat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	    (flags & O_ACCMODE) == O_RDONLY && !(flags & O_TRUNC)) {
 		erofs_creat_retry = 1;
 		flags &= ~O_CREAT;
-		e = translate_local(scratch, 0, dirfd, openat_mode(flags),
+		e = translate_local_from(scratch, 0, dirfd, base_len, openat_mode(flags),
 				    TAWCROOT_PATH_INTENT_READ, &t);
 		if (e == TAWC_ENOENT) return TAWC_EROFS;
 	}
@@ -550,6 +555,7 @@ static long finish_stat(long rv, struct stat *local, struct stat *guest_out)
 static long handle_newfstatat(const tawcroot_syscall_args *args,
 			      ucontext_t *uc)
 {
+	size_t base_len = 0;
 	(void)uc;
 	int    dirfd = (int)args->a;
 	const char *gpath = (const char *)(uintptr_t)args->b;
@@ -620,7 +626,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 	 * AT_SYMLINK_NOFOLLOW makes no difference. */
 	{
 		int kind = proc_shadow_classify_at(scratch, dirfd,
-						   scratch->buf[0]);
+						   scratch->buf[0], &base_len);
 		if (kind != TAWCROOT_PROC_SHADOW_NONE) {
 			long r = tawcroot_proc_shadow_stat(kind, &local);
 			if (r < 0) return r;
@@ -633,7 +639,7 @@ static long handle_newfstatat(const tawcroot_syscall_args *args,
 		: TAWCROOT_PATH_FOLLOW;
 
 	struct fs_path t;
-	long e = translate_local(scratch, 0, dirfd, pmode,
+	long e = translate_local_from(scratch, 0, dirfd, base_len, pmode,
 				 TAWCROOT_PATH_INTENT_READ, &t);
 	if (e) return e;
 
@@ -712,6 +718,14 @@ static long translate_local(struct tawcroot_path_scratch *scratch, int slot,
 			    tawcroot_path_intent intent,
 			    struct fs_path *out)
 {
+	return translate_local_from(scratch, slot, dirfd, 0, mode, intent, out);
+}
+
+static long translate_local_from(struct tawcroot_path_scratch *scratch, int slot,
+			    int dirfd, size_t base_len, tawcroot_path_mode mode,
+			    tawcroot_path_intent intent,
+			    struct fs_path *out)
+{
 	char  *path_buf   = scratch->buf[slot];
 	char  *suffix     = scratch->buf[slot + 1];
 	size_t suffix_cap = TAWCROOT_PATH_SCRATCH_SIZE;
@@ -748,8 +762,10 @@ static long translate_local(struct tawcroot_path_scratch *scratch, int slot,
 			if (path_buf[0] != 0) {
 				TAWCROOT_PATH_SCRATCH_AUTO(lift);
 				char *abs = lift->buf[0];
-				long al = tawcroot_fd_to_guest_abs(dirfd, abs,
-				                                   TAWCROOT_PATH_SCRATCH_SIZE);
+				long al = base_len
+					? tawcroot_host_path_to_guest_abs(scratch->buf[2], base_len,
+					                                 abs, TAWCROOT_PATH_SCRATCH_SIZE)
+					: tawcroot_fd_to_guest_abs(dirfd, abs, TAWCROOT_PATH_SCRATCH_SIZE);
 				if (al >= 0) {
 					size_t pos = (size_t)al;
 					long je = 0;
@@ -833,6 +849,7 @@ static long translate_at(struct tawcroot_path_scratch *scratch, int slot,
 static long handle_readlinkat(const tawcroot_syscall_args *args,
 			      ucontext_t *uc)
 {
+	size_t base_len = 0;
 	(void)uc;
 	int dirfd = (int)args->a;
 	const char *gpath = (const char *)(uintptr_t)args->b;
@@ -866,11 +883,11 @@ static long handle_readlinkat(const tawcroot_syscall_args *args,
 	long fe = fetch_guest_path(scratch, 0, gpath);
 	if (fe) return fe;
 	const char *cls = path;
-	char *composed = scratch->buf[1];
+	char *composed = scratch->buf[2];
 	if (dirfd != AT_FDCWD && path[0] != '/' &&
 	    tawcroot_could_be_proc_relative(path) &&
 	    tawcroot_compose_fd_relative(dirfd, path, composed,
-					 TAWCROOT_PATH_SCRATCH_SIZE) > 0)
+					 TAWCROOT_PATH_SCRATCH_SIZE, &base_len) > 0)
 		cls = composed;
 	int link_cls = tawcroot_proc_link_classify(cls);
 	if (link_cls == TAWCROOT_PROC_LINK_EXE_SELF &&
@@ -883,7 +900,7 @@ static long handle_readlinkat(const tawcroot_syscall_args *args,
 		return (long)len;
 	}
 	if (link_cls == TAWCROOT_PROC_LINK_CWD) {
-		/* `cls` may point into buf[1]; dead from here on. */
+		/* The classified path is no longer needed. */
 		char *cwd = scratch->buf[1];
 		long cn = tawcroot_cwd_to_guest_abs(cwd,
 					TAWCROOT_PATH_SCRATCH_SIZE);
@@ -895,7 +912,7 @@ static long handle_readlinkat(const tawcroot_syscall_args *args,
 	}
 
 	struct fs_path t;
-	long e = translate_local(scratch, 0, dirfd,
+	long e = translate_local_from(scratch, 0, dirfd, base_len,
 				 TAWCROOT_PATH_NOFOLLOW,
 				 TAWCROOT_PATH_INTENT_READ, &t);
 	if (e) return e;
@@ -1020,6 +1037,7 @@ static long handle_readlinkat(const tawcroot_syscall_args *args,
 
 static long handle_faccessat(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
+	size_t base_len = 0;
 	(void)uc;
 	int dirfd = (int)args->a;
 	const char *gpath = (const char *)(uintptr_t)args->b;
@@ -1054,7 +1072,7 @@ static long handle_faccessat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * W_OK/X_OK bit is EACCES. */
 	{
 		int kind = proc_shadow_classify_at(scratch, dirfd,
-						   scratch->buf[0]);
+						   scratch->buf[0], &base_len);
 		if (kind != TAWCROOT_PROC_SHADOW_NONE)
 			return tawcroot_proc_shadow_access(kind, mode);
 	}
@@ -1063,7 +1081,7 @@ static long handle_faccessat(const tawcroot_syscall_args *args, ucontext_t *uc)
 	 * access(W_OK) on a read-only fs, which is exactly what the
 	 * central check produces. R_OK/X_OK/F_OK observe only. */
 	struct fs_path t;
-	long e = translate_local(scratch, 0, dirfd, TAWCROOT_PATH_FOLLOW,
+	long e = translate_local_from(scratch, 0, dirfd, base_len, TAWCROOT_PATH_FOLLOW,
 				 (mode & 2 /*W_OK*/)
 					 ? TAWCROOT_PATH_INTENT_WRITE
 					 : TAWCROOT_PATH_INTENT_READ,
@@ -1706,6 +1724,7 @@ static long finish_statx(long rv, struct statx *local,
 
 static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 {
+	size_t base_len = 0;
 	(void)uc;
 	int    dirfd = (int)args->a;
 	const char *path = (const char *)(uintptr_t)args->b;
@@ -1778,7 +1797,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 	/* /proc shadows — see the same block in handle_newfstatat. */
 	{
 		int kind = proc_shadow_classify_at(scratch, dirfd,
-						   scratch->buf[0]);
+						   scratch->buf[0], &base_len);
 		if (kind != TAWCROOT_PROC_SHADOW_NONE) {
 			long r = tawcroot_proc_shadow_statx(kind, mask,
 							    &local);
@@ -1792,7 +1811,7 @@ static long handle_statx(const tawcroot_syscall_args *args, ucontext_t *uc)
 		: TAWCROOT_PATH_FOLLOW;
 
 	struct fs_path t;
-	long e = translate_local(scratch, 0, dirfd, pmode,
+	long e = translate_local_from(scratch, 0, dirfd, base_len, pmode,
 				 TAWCROOT_PATH_INTENT_READ, &t);
 	if (e) return e;
 

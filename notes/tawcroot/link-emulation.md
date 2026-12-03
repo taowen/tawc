@@ -177,9 +177,8 @@ form and keep behaving as plain symlinks; no migration.
 - Dangling token names (object lost: partial host copy, crashed-NEW
   window) behave as plain symlinks on NOFOLLOW surfaces — visible and
   unlinkable for cleanup — and ENOENT on FOLLOW/publish surfaces.
-- `d_ino` in directory entries is the name symlink's inode; `d_type`
-  for EVERY symlink in rootfs-view dirs is rewritten DT_LNK→DT_UNKNOWN
-  (forces type-trusting walkers to stat into the fixed-up handlers).
+- Directory entries for an emulated hardlink carry the backing object's inode
+  and type. Ordinary symlinks retain their own inode and link type.
 - fd-path introspection (`readlink /proc/self/fd/N`, `/proc/self/maps`)
   of emulated hardlinks leaks raw store paths (the store is outside the
   reverse-translation prefixes). `/proc/self/exe` is unaffected.
@@ -202,7 +201,4 @@ structure), git local clone (hardlinked objects) + gc + fsck, apt/dpkg
 package installs, hardlink inside a guest `chroot(2)`, 6-process
 link/unlink race stress (store clean after: no intent, no `work/`
 strands, clusters reclaimed), O_TMPFILE publish via the magic-link
-spelling with post-publish writes. Perf spot-check (emulator): `find
-/usr/lib -type f` over 3772 entries — every entry lstat'd due to the
-DT_UNKNOWN rewrite — 34 ms (~9 µs/entry incl. traps); not
-pathological.
+spelling with post-publish writes.

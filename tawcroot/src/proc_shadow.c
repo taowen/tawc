@@ -243,13 +243,16 @@ size_t tawcroot_proc_magic_link_classify(const char *suf, int *kind)
  * or -errno. Caller passes the literal guest-supplied relative string;
  * dirfd must be non-negative and != AT_FDCWD. */
 long tawcroot_compose_fd_relative(int dirfd, const char *gpath_str,
-				char *out, size_t cap)
+				char *out, size_t cap, size_t *base_len)
 {
 	if (dirfd < 0 || dirfd == AT_FDCWD) return TAWC_EINVAL;
 	if (gpath_str[0] == '/') return TAWC_EINVAL;
 
 	long n = tawcroot_proc_fd_to_host_path(dirfd, out, cap);
 	if (n < 0) return n;
+	*base_len = (size_t)n;
+	if (n != 1 && !tawc_streq(out, "/proc") && !tawc_starts_with(out, "/proc/"))
+		return TAWC_ENOENT;
 	size_t dl = (size_t)n;
 	long e = 0;
 	if (out[dl - 1] != '/') e = tawc_str_append(out, cap, &dl, "/");

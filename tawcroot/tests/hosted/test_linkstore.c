@@ -491,9 +491,6 @@ test(linkstore_dirent_dtype_rewrite)
 	test_true(n > 0);
 	test_int_eq(close((int)dfd), 0);
 
-	/* Every DT_LNK in a rootfs-view dir is rewritten to DT_UNKNOWN —
-	 * emulated names must not advertise symlink-ness to type-trusting
-	 * walkers, at the accepted cost of degrading plain symlinks too. */
 	int saw_l1 = 0, saw_plain = 0;
 	long in = 0;
 	while (in < n) {
@@ -502,12 +499,9 @@ test(linkstore_dirent_dtype_rewrite)
 		test_true(reclen > 19);
 		const char *name = (const char *)(buf + in + 19);
 		unsigned char d_type = buf[in + 18];
-		if (strcmp(name, "l1") == 0)        { saw_l1 = 1;    test_int_eq(d_type, 0); }
-		if (strcmp(name, "plainlink") == 0) { saw_plain = 1; test_int_eq(d_type, 0); }
-		/* Both names of the pair are emulated (NEW converts the
-		 * source too) → flipped. A genuinely regular file keeps
-		 * its type. */
-		if (strcmp(name, "f") == 0)         test_int_eq(d_type, 0);
+		if (strcmp(name, "l1") == 0)        { saw_l1 = 1;    test_int_eq(d_type, DT_REG); }
+		if (strcmp(name, "plainlink") == 0) { saw_plain = 1; test_int_eq(d_type, DT_LNK); }
+		if (strcmp(name, "f") == 0)         test_int_eq(d_type, DT_REG);
 		if (strcmp(name, "regular") == 0)   test_int_eq(d_type, DT_REG);
 		in += reclen;
 	}
@@ -550,8 +544,8 @@ test(linkstore_dirent_dtype_rewrite_legacy_getdents)
 		test_true(reclen > 18 && in + reclen <= n);
 		const char *name = (const char *)(buf + in + 18);
 		unsigned char d_type = buf[in + reclen - 1];
-		if (strcmp(name, "l1") == 0)      { saw_l1 = 1;  test_int_eq(d_type, 0); }
-		if (strcmp(name, "f") == 0)       test_int_eq(d_type, 0);
+		if (strcmp(name, "l1") == 0)      { saw_l1 = 1;  test_int_eq(d_type, DT_REG); }
+		if (strcmp(name, "f") == 0)       test_int_eq(d_type, DT_REG);
 		if (strcmp(name, "regular") == 0) { saw_reg = 1; test_int_eq(d_type, DT_REG); }
 		in += reclen;
 	}
@@ -598,7 +592,7 @@ test(linkstore_dirent_dtype_rewrite_in_bind)
 		test_true(reclen > 19);
 		const char *name = (const char *)(buf + in + 19);
 		unsigned char d_type = buf[in + 18];
-		if (strcmp(name, "lnk") == 0) { saw_lnk = 1; test_int_eq(d_type, 0); }
+		if (strcmp(name, "lnk") == 0) { saw_lnk = 1; test_int_eq(d_type, DT_LNK); }
 		if (strcmp(name, "probe.txt") == 0) test_int_eq(d_type, DT_REG);
 		in += reclen;
 	}
