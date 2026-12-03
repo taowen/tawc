@@ -91,7 +91,11 @@ long tawcroot_namespace_open(const char *path, int flags)
     int kind = tawc_streq(leaf, "uid_map") ? 0 : tawc_streq(leaf, "gid_map") ? 1 :
         tawc_streq(leaf, "setgroups") ? 2 : -1;
     if (kind < 0) return TAWC_ENOSYS;
-    if (flags & (O_CREAT | O_EXCL | O_DIRECTORY | O_PATH | O_TRUNC)) return TAWC_EINVAL;
+    // The proc entry already exists. Shell redirections and fopen("w") use
+    // O_CREAT|O_TRUNC; opening the entry never clears its write-once map.
+    if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) return TAWC_EEXIST;
+    if (flags & O_DIRECTORY) return TAWC_ENOTDIR;
+    if (flags & O_PATH) return TAWC_EINVAL;
     int fd = tawcroot_namespace.maps[kind];
     if ((flags & O_ACCMODE) == O_RDONLY) {
         char data[128];
