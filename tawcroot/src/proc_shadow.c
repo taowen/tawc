@@ -18,21 +18,22 @@
 #include "tawc_string.h"
 #include "tawc_uapi.h"
 
-/* Fast-out: does this guest-relative leaf even have a chance of
- * composing into a /proc/<x> path that we shadow? Legitimate first chars
- * are {b,c,s,t,m,e,l,u,v,digit} — covering "bus/" (pci/devices), "cwd",
- * "self/", "stat", "sys/", "task/", "maps", "exe", "loadavg", "uptime",
- * "version", and numeric "<tid>/" forms. Anything else (the vast
- * majority of fd-relative opens and stats — config files, dotfiles,
- * library names, etc.) skips the readlinkat. */
+/* Shadow files and special proc links all have lowercase alphanumeric
+ * basenames (including tcp6 and numeric fd names). Check the leaf so
+ * every possible dirfd split of a supported proc path is considered.
+ * This avoids a /proc/self/fd lookup for names such as libfoo.so. */
 int tawcroot_could_be_proc_relative(const char *p)
 {
-	char c = p[0];
-	return c == 'b' || c == 'c' || c == 's' || c == 't' || c == 'm' ||
-	       c == 'e' || c == 'l' || c == 'u' || c == 'v' || c == 'n' ||
-	       (c >= '0' && c <= '9');
+	const char *leaf = p;
+	for (; *p; p++)
+		if (*p == '/') leaf = p + 1;
+	if (!*leaf) return 0;
+	for (; *leaf; leaf++)
+		if (!((*leaf >= 'a' && *leaf <= 'z') ||
+		      (*leaf >= '0' && *leaf <= '9')))
+			return 0;
+	return 1;
 }
-
 
 /* Return 1 iff `n` names our process: either our TGID (== getpid()) or
  * a TID belonging to it. Validation reads `/proc/<n>/status` and checks
